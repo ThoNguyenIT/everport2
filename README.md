@@ -89,6 +89,29 @@ npm run build -w everport && npm pack -w everport     # makes everport-1.0.0.tgz
 npm install -g ./everport-1.0.0.tgz
 ```
 
+**Run your local copy** (to try changes without packing):
+
+```bash
+everport down                    # stop the agent of the installed version, if one runs
+npm uninstall -g everport        # so the two "everport" commands do not clash
+npm install
+npm run build
+npm link -w packages/cli         # "everport" and "ep" now run packages/cli/dist/everport.js
+everport up
+```
+
+`npm link` makes a global shortcut to `packages/cli` instead of copying it, so after a code change `npm run build` is enough. Restart the agent (`everport down`, then `everport up`) when the change is in the agent. Your tunnels and login are kept: every version uses the same data folder. To go back to the published version, run `npm unlink -g everport`, then `npm install -g everport`.
+
+**Use your local copy in VS Code:** package the extension into a file and install that.
+
+```bash
+npm run build
+npm run package -w everport-vscode     # makes packages/vscode/everport-vscode-1.1.2.vsix
+code --install-extension packages/vscode/everport-vscode-1.1.2.vsix --force
+```
+
+Then run **Developer: Reload Window** in VS Code. Use the file name that the second command prints: it holds the current version. After a code change, run the three commands again; `--force` replaces the installed copy even when the version is the same. To go back to the published version, run `code --uninstall-extension everport-dev.everport-vscode`, then install it as above.
+
 ## Use
 
 ```bash
