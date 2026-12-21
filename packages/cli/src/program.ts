@@ -1,5 +1,13 @@
 import { Command, CommanderError } from 'commander';
-import { EverportError, type Everport, type StopOutcome, type TunnelStatus } from '@everport/core';
+import {
+  EverportError,
+  typedUrlName,
+  urlFixedText,
+  urlInput,
+  type Everport,
+  type StopOutcome,
+  type TunnelStatus,
+} from '@everport/core';
 import { doctorLines, subdomainNotice, tunnelTable, tunnelWarnings } from './format.js';
 import { ansi, lowerFirst, plain } from './paint.js';
 
@@ -17,6 +25,8 @@ export type Manager = Pick<
   | 'down'
   | 'add'
   | 'remove'
+  | 'relabel'
+  | 'changeUrl'
   | 'start'
   | 'stop'
   | 'stopGroup'
@@ -38,6 +48,8 @@ export interface CliContext {
   out: (line: string) => void;
   err: (line: string) => void;
   copy: (text: string) => Promise<void>;
+  /** Lets the person edit a line, the cursor starting at `cursor`; undefined on Ctrl+C. Absent without a terminal. */
+  edit?: (value: string, cursor: number) => Promise<string | undefined>;
   debug?: boolean;
   /** Colour the output (a person at a terminal, no NO_COLOR). */
   color?: boolean;
@@ -105,7 +117,7 @@ export async function run(argv: string[], ctx: CliContext): Promise<number> {
   program
     .command('add <target>')
     .description('Add a tunnel to a local service (3000, localhost:3000 or a full URL)')
-    .option('-l, --label <label>', 'a name for you, shown in lists and used in the address')
+    .option('-l, --label <label>', 'a name for you (up to 20 characters), shown in lists and used in the address')
     .option('--copy', 'copy the URL to the clipboard')
     .action(
       task(async (target: string, opts: { label?: string; copy?: boolean }) => {
@@ -245,15 +257,51 @@ export async function run(argv: string[], ctx: CliContext): Promise<number> {
     );
 
   program
+    .command('label <tunnel> <new-label>')
+    .alias('rename')
+    .description('Change the label of a tunnel (its address stays); <tunnel> is an id or label')
+    .action(
+      task(async (tunnel: string, newLabel: string) => {
+        printTunnels([await (await manager()).relabel(tunnel, newLabel)]);
+      }),
+    );
+
+  program
+    .command('url <tunnel> [new-name]')
+    .description(
+      'Change the address of a tunnel (its old address stops working); <tunnel> is an id or label. Without a new name, edit the current address in place',
+    )
+    .action(
+      task(async (tunnel: string, newName: string | undefined) => {
+        const m = await manager();
+        const current = findByRef(await m.status(), tunnel);
+        const typed = newName ?? (await editUrl(ctx, current));
+        const name = typed === undefined ? undefined : typedUrlName(typed, current);
+        if (typed !== undefined && name === undefined) {
+          throw new EverportError(
+            'INVALID_NAME',
+            urlFixedText(current),
+            `Pass just the name: everport url ${current.id} my-app`,
+          );
+        }
+        // Enter on the unchanged line, or Ctrl+C. A name given as an argument goes on, and is refused with the reason.
+        if (name === undefined || (newName === undefined && name === current.name)) {
+          ctx.err('Nothing changed.');
+          return;
+        }
+        const { tunnel: moved, oldUrl, oldRemoved } = await m.changeUrl(current.id, name);
+        printTunnels([moved]);
+        ctx.out(`${oldUrl} no longer reaches your app.`);
+        if (!oldRemoved) ctx.err('Its preview is still on Cloudflare: delete it in the Cloudflare dashboard.');
+      }),
+    );
+
+  program
     .command('copy <tunnel>')
     .description("Copy a tunnel's URL to the clipboard; <tunnel> is an id or label")
     .action(
       task(async (tunnel: string) => {
-        const tunnels = await (await ctx.createManager()).status();
-        const wanted = tunnel.toLowerCase();
-        const found = tunnels.find((t) => t.id === tunnel) ?? tunnels.find((t) => t.label.toLowerCase() === wanted);
-        if (!found)
-          throw new EverportError('TUNNEL_NOT_FOUND', `No tunnel with id or label "${tunnel}"`, 'Run "everport ls".');
+        const found = findByRef(await (await ctx.createManager()).status(), tunnel);
         ctx.out(found.url);
         await copyUrl(ctx, found.url);
       }),
@@ -284,6 +332,23 @@ export async function run(argv: string[], ctx: CliContext): Promise<number> {
 
 const inGroup = (tunnels: TunnelStatus[], group: string): TunnelStatus[] =>
   tunnels.filter((t) => t.group?.toLowerCase() === group.trim().toLowerCase());
+
+function findByRef(tunnels: TunnelStatus[], ref: string): TunnelStatus {
+  const wanted = ref.toLowerCase();
+  const found = tunnels.find((t) => t.id === ref) ?? tunnels.find((t) => t.label.toLowerCase() === wanted);
+  if (found) return found;
+  throw new EverportError('TUNNEL_NOT_FOUND', `No tunnel with id or label "${ref}"`, 'Run "everport ls".');
+}
+
+/** Shows the current address to edit in place, with the cursor at the end of its name. */
+async function editUrl(ctx: CliContext, t: TunnelStatus): Promise<string | undefined> {
+  if (!ctx.edit) {
+    throw new EverportError('INVALID_NAME', 'The new name is missing', `Run "everport url ${t.id} <new-name>".`);
+  }
+  const { value, valueSelection } = urlInput(t);
+  ctx.err(`${urlFixedText(t)} The old address stops working. Enter: change it. Ctrl+C: cancel.`);
+  return ctx.edit(value, valueSelection[1]);
+}
 
 async function copyUrl(ctx: CliContext, url: string): Promise<void> {
   try {

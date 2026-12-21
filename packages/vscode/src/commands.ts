@@ -6,6 +6,9 @@ import {
   normalizeTarget,
   scanPorts,
   shortTarget,
+  typedUrlName,
+  urlFixedText,
+  urlInput,
   type PortCandidate,
   type TunnelStatus,
   type EverportErrorCode,
@@ -21,8 +24,11 @@ import {
   type PickEntry,
 } from './port-items.js';
 import {
+  CHANGE_URL_BUTTON,
   DOWN_MESSAGES,
   addedMessage,
+  changeUrlDetail,
+  changeUrlQuestion,
   startedWaitingMessage,
   waitingForApp,
   defaultLabel,
@@ -43,6 +49,8 @@ import {
   removeLocalQuestion,
   removeQuestion,
   targetError,
+  urlChangedMessage,
+  urlNameError,
   urlPreview,
 } from './ui-text.js';
 import { STATE_WORDS, membersOf, type GroupNode } from './view-model.js';
@@ -85,7 +93,7 @@ export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
       // Starts empty (not prefilled), so it does not look like step 1 again; empty means "use the default".
       const typed = await vscode.window.showInputBox({
         title: 'Add Tunnel · 2 of 2 · Name',
-        prompt: `Part of the public URL, and it can't be changed later. Press Enter to keep "${fallback}".`,
+        prompt: `Part of the public URL. Press Enter to keep "${fallback}".`,
         placeHolder: `${fallback} (press Enter to use it)`,
         ignoreFocusOut: true,
         validateInput: (v) => {
@@ -185,6 +193,66 @@ export function registerCommands(ctx: vscode.ExtensionContext, app: App): void {
   );
 
   registerGroupCommands(reg, app);
+
+  reg('rename', (t: TunnelStatus) =>
+    app.run(`Rename ${t.label}`, async () => {
+      const others = app.statuses.filter((s) => s.id !== t.id);
+      const typed = await vscode.window.showInputBox({
+        title: `Rename ${t.label}`,
+        prompt: 'URL stays the same.', // short: VS Code adds "(Press 'Enter' to confirm…)" on the same line
+        value: t.label,
+        ignoreFocusOut: true,
+        validateInput: (v) => labelError(v, others),
+      });
+      const label = typed?.trim();
+      if (!label || label === t.label) return app.log('info', '  Cancelled');
+      await (await app.ep()).relabel(t.id, label);
+      await app.refresh();
+      app.log('info', `✓ ${t.label} is now ${label}`);
+    }),
+  );
+
+  reg('changeUrl', (t: TunnelStatus) =>
+    app.run(`Change URL of ${t.label}`, async () => {
+      const preview = (name: string) => urlPreview(name, app.statuses, app.workerName);
+      const typed = await vscode.window.showInputBox({
+        title: `Change URL of ${t.label}`,
+        prompt: `Only "${t.name}" can change.`,
+        ...urlInput(t),
+        ignoreFocusOut: true,
+        validateInput: (v) => {
+          const name = typedUrlName(v, t);
+          if (name === undefined) return urlFixedText(t);
+          if (name === t.name) return undefined; // not edited yet: Enter cancels
+          const error = urlNameError(name, t, app.statuses, app.workerName);
+          if (error) return error;
+          // "My CMS" becomes "my-cms": say so when the URL will not be exactly what was typed.
+          const url = preview(name);
+          if (url === v.trim()) return undefined;
+          return { message: `New URL: ${url}`, severity: vscode.InputBoxValidationSeverity.Info };
+        },
+      });
+      const name = typed === undefined ? undefined : typedUrlName(typed, t);
+      if (!name || name === t.name) return app.log('info', '  Cancelled');
+      const pick = await vscode.window.showWarningMessage(
+        changeUrlQuestion(t),
+        { modal: true, detail: changeUrlDetail(t, preview(name)) },
+        CHANGE_URL_BUTTON,
+      );
+      if (!pick) return app.log('info', '  Cancelled');
+
+      let oldRemoved = true;
+      await app.withBusy([t.id], 'Changing URL…', async () => {
+        const change = await app.progress(`Changing the URL of ${t.label}…`, (ep) => ep.changeUrl(t.id, name));
+        oldRemoved = change.oldRemoved;
+      });
+      const now = app.statuses.find((s) => s.id === t.id);
+      if (!now) return;
+      const text = urlChangedMessage(now, oldRemoved);
+      app.log(oldRemoved ? 'info' : 'warn', `✓ ${text}`);
+      if ((await vscode.window.showInformationMessage(text, 'Copy URL')) === 'Copy URL') await copyUrl(now);
+    }),
+  );
 
   reg('remove', (t: TunnelStatus) =>
     app.run(`Remove ${t.label}`, async () => {
