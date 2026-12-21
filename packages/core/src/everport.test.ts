@@ -144,6 +144,22 @@ describe('add', () => {
     await expect(everport.add({ target: '3001', label: 'my-app' })).rejects.toMatchObject({ code: 'TUNNEL_EXISTS' });
   });
 
+  it('refuses a label over 20 characters, counting an accented letter as one', async () => {
+    const { everport, cloud } = setup();
+    await expect(everport.add({ target: '3000', label: 'a'.repeat(21) })).rejects.toMatchObject({
+      code: 'INVALID_NAME',
+      message: 'The label is longer than 20 characters',
+    });
+    expect(cloud.calls).toHaveLength(0);
+    await expect(everport.add({ target: '3000', label: 'ế'.repeat(20) })).resolves.toMatchObject({ state: 'active' });
+  });
+
+  it('cuts the default label of a long target instead of failing', async () => {
+    const { everport } = setup();
+    const { label } = await everport.add({ target: 'http://localhost:8080/some/long/path' });
+    expect(label).toBe('localhost:8080/some/');
+  });
+
   it('refuses a target that is not a port or a URL', async () => {
     const { everport, cloud } = setup();
     await expect(everport.add({ target: 'ftp://nope' })).rejects.toMatchObject({ code: 'INVALID_TARGET' });
@@ -445,6 +461,93 @@ describe('remove', () => {
   it('says TUNNEL_NOT_FOUND for an unknown tunnel', async () => {
     const { everport } = setup();
     await expect(everport.remove('nope')).rejects.toMatchObject({ code: 'TUNNEL_NOT_FOUND' });
+  });
+});
+
+describe('relabel', () => {
+  it('changes the label only, up to 20 characters', async () => {
+    const { everport, store } = await withTunnels('fe', 'be');
+    const before = (await store.load()).tunnels[0]!;
+    const label = 'b'.repeat(20);
+    expect(await everport.relabel('fe', label)).toMatchObject({ label, url: before.url });
+    expect((await store.load()).tunnels[0]).toEqual({ ...before, label });
+    await expect(everport.relabel(label, `${label}b`)).rejects.toMatchObject({ code: 'INVALID_NAME' });
+    await expect(everport.relabel(label, 'BE')).rejects.toMatchObject({ code: 'TUNNEL_EXISTS' });
+  });
+});
+
+describe('changeUrl', () => {
+  it('moves the tunnel to a new address and keeps its id, label, target and group', async () => {
+    const { everport, cloud, agent, store } = await withTunnels('fe', 'be');
+    await everport.setGroup('shop', ['fe']);
+    const before = (await store.load()).tunnels[0]!;
+
+    const { tunnel, oldUrl, oldRemoved } = await everport.changeUrl('fe', 'My CMS');
+    const url = 'https://my-cms-everport.example.workers.dev';
+    expect(tunnel).toMatchObject({ label: 'fe', name: 'my-cms', url, group: 'shop', state: 'active' });
+    expect({ oldUrl, oldRemoved }).toEqual({ oldUrl: before.url, oldRemoved: true });
+    expect((await store.load()).tunnels[0]).toEqual({ ...before, name: 'my-cms', url });
+    expect([...cloud.worker(WORKER)!.previews.keys()].sort()).toEqual(['be', 'my-cms']);
+    expect([...agent.tunnels.keys()].sort()).toEqual(['be', 'my-cms']);
+  });
+
+  it('lets go of the old address only after the new one is connected', async () => {
+    const { everport, agent } = await withTunnels('fe');
+    agent.calls.length = 0;
+    await everport.changeUrl('fe', 'cms');
+    expect(agent.calls).toEqual(['addTunnel cms', 'removeTunnel fe']);
+  });
+
+  it('keeps the old address when the new one does not connect, and leaves nothing behind', async () => {
+    const { everport, cloud, agent, store } = await withTunnels('fe');
+    const before = await store.load();
+    agent.stateOnAdd['cms'] = { name: 'cms', state: 'connecting', lastError: 'refused' };
+    await expect(everport.changeUrl('fe', 'cms')).rejects.toThrow(/did not connect: refused/);
+    expect(await store.load()).toEqual(before);
+    expect([...agent.tunnels.keys()]).toEqual(['fe']);
+    expect([...cloud.worker(WORKER)!.previews.keys()]).toEqual(['fe']);
+  });
+
+  it('does not turn on a stopped tunnel or start the agent', async () => {
+    const { everport, agent } = await withTunnels('fe', 'be');
+    await everport.stop('fe');
+    expect((await everport.changeUrl('fe', 'cms')).tunnel).toMatchObject({ enabled: false, state: 'stopped' });
+    await everport.down();
+    expect((await everport.changeUrl('be', 'api')).tunnel.state).toBe('down');
+    expect(agent.running).toBe(false);
+  });
+
+  it('says so when the old preview could not be deleted', async () => {
+    const { everport, cloud, store } = await withTunnels('fe');
+    cloud.failCommand = { prefix: ['preview', 'delete'], text: 'the Cloudflare API is down' };
+    expect((await everport.changeUrl('fe', 'cms')).oldRemoved).toBe(false);
+    expect((await store.load()).tunnels[0]!.name).toBe('cms');
+  });
+
+  it('takes a name of up to 20 characters, and refuses a longer one instead of cutting it', async () => {
+    const { everport, cloud } = await withTunnels('fe');
+    cloud.calls.length = 0;
+    await expect(everport.changeUrl('fe', 'a'.repeat(21))).rejects.toMatchObject({ code: 'INVALID_NAME' });
+    expect(cloud.calls).toEqual([]);
+    expect((await everport.changeUrl('fe', 'a'.repeat(20))).tunnel.name).toBe('a'.repeat(20));
+  });
+
+  it('refuses an empty name, the current one and the one of another tunnel', async () => {
+    const { everport, store } = await withTunnels('fe', 'be');
+    const before = await store.load();
+    await expect(everport.changeUrl('fe', '  ')).rejects.toMatchObject({ code: 'INVALID_NAME' });
+    await expect(everport.changeUrl('fe', 'FE')).rejects.toMatchObject({ code: 'INVALID_NAME' });
+    await expect(everport.changeUrl('fe', 'be')).rejects.toMatchObject({ code: 'TUNNEL_EXISTS' });
+    await expect(everport.changeUrl('nope', 'x')).rejects.toMatchObject({ code: 'TUNNEL_NOT_FOUND' });
+    expect(await store.load()).toEqual(before);
+  });
+
+  it('asks for a login before it creates anything', async () => {
+    const { cloud, make, deployer } = await withTunnels('fe');
+    cloud.loggedIn = false;
+    await deployer.isLoggedIn({ fresh: true });
+    await expect(make().changeUrl('fe', 'cms')).rejects.toMatchObject({ code: 'NOT_LOGGED_IN' });
+    expect([...cloud.worker(WORKER)!.previews.keys()]).toEqual(['fe']);
   });
 });
 

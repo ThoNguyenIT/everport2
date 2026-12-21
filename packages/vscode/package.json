@@ -185,6 +185,16 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "everport.rename",
+        "title": "Rename…",
+        "category": "Everport"
+      },
+      {
+        "command": "everport.changeUrl",
+        "title": "Change URL…",
+        "category": "Everport"
+      },
+      {
         "command": "everport.remove",
         "title": "Remove…",
         "category": "Everport",
@@ -345,6 +355,16 @@
           "group": "3_tools@2"
         },
         {
+          "command": "everport.rename",
+          "when": "view == everport.tunnels && viewItem =~ /^tunnel\\.(on|off)/",
+          "group": "4_edit@1"
+        },
+        {
+          "command": "everport.changeUrl",
+          "when": "view == everport.tunnels && viewItem =~ /^tunnel\\.(on|off)/",
+          "group": "4_edit@2"
+        },
+        {
           "command": "everport.remove",
           "when": "view == everport.tunnels && viewItem =~ /^tunnel\\.(on|off)/",
           "group": "9_remove@1"
@@ -413,6 +433,14 @@
         },
         {
           "command": "everport.checkHealth",
+          "when": "false"
+        },
+        {
+          "command": "everport.rename",
+          "when": "false"
+        },
+        {
+          "command": "everport.changeUrl",
           "when": "false"
         },
         {
