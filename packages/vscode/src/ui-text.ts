@@ -48,6 +48,14 @@ export function labelError(
   return undefined;
 }
 
+/** A group name must be filled in and free; `current` is the name being renamed. */
+export function groupNameError(input: string, existing: TunnelStatus[], current = ''): string | undefined {
+  const name = input.trim().toLowerCase();
+  if (!name) return 'A name is required.';
+  const taken = existing.some((t) => t.group?.toLowerCase() === name);
+  return taken && name !== current.toLowerCase() ? `"${input.trim()}" is already a group.` : undefined;
+}
+
 /** The address name a label gets, or undefined when it gets a random part and so cannot clash. */
 function sameAddressName(label: string, workerName: string): string | undefined {
   try {

@@ -474,6 +474,73 @@ describe('start and stop', () => {
   });
 });
 
+describe('groups', () => {
+  const states = (list: { label: string; state: string }[]) => list.map((s) => [s.label, s.state]);
+
+  it('starts only the group, even when the agent was stopped', async () => {
+    const { everport, agent } = await withTunnels('fe', 'be', 'blog');
+    await everport.setGroup('shop', ['fe', 'be']);
+    await everport.down();
+
+    const statuses = await everport.up({ group: 'SHOP' });
+    expect(states(statuses)).toEqual([
+      ['fe', 'active'],
+      ['be', 'active'],
+      ['blog', 'down'],
+    ]);
+    expect([...agent.tunnels.keys()]).toEqual(['fe', 'be']);
+  });
+
+  it('stops only the group and leaves the others served', async () => {
+    const { everport, agent } = await withTunnels('fe', 'blog');
+    await everport.setGroup('shop', ['fe']);
+    await everport.up();
+
+    expect(states(await everport.stopGroup('shop'))).toEqual([
+      ['fe', 'stopped'],
+      ['blog', 'active'],
+    ]);
+    expect([...agent.tunnels.keys()]).toEqual(['blog']);
+  });
+
+  it('turns stopped members back on without touching a stopped tunnel outside the group', async () => {
+    const { everport } = await withTunnels('fe', 'blog');
+    await everport.setGroup('shop', ['fe']);
+    await everport.stop('fe');
+    await everport.stop('blog');
+
+    const statuses = await everport.up({ group: 'shop' });
+    expect(statuses.map((s) => s.enabled)).toEqual([true, false]);
+  });
+
+  it('keeps the first spelling, moves a tunnel between groups and takes it out', async () => {
+    const { everport, store } = await withTunnels('fe', 'be');
+    await everport.setGroup('Shop', ['fe']);
+    await everport.setGroup('shop', ['be']);
+    expect((await store.load()).tunnels.map((t) => t.group)).toEqual(['Shop', 'Shop']);
+    await everport.setGroup('blog', ['be']);
+    await everport.setGroup(null, ['fe']);
+    expect((await store.load()).tunnels.map((t) => t.group)).toEqual([undefined, 'blog']);
+  });
+
+  it('renames and deletes a group, never merging two', async () => {
+    const { everport, store } = await withTunnels('fe', 'be');
+    await everport.setGroup('shop', ['fe']);
+    await everport.setGroup('blog', ['be']);
+    await expect(everport.renameGroup('shop', 'Blog')).rejects.toMatchObject({ code: 'GROUP_EXISTS' });
+    await everport.renameGroup('shop', 'Shop');
+    await everport.removeGroup('blog');
+    expect((await store.load()).tunnels.map((t) => t.group)).toEqual(['Shop', undefined]);
+  });
+
+  it('says when there is no such group, or the name is empty', async () => {
+    const { everport } = await withTunnels('fe');
+    await expect(everport.up({ group: 'nope' })).rejects.toMatchObject({ code: 'GROUP_NOT_FOUND' });
+    await expect(everport.stopGroup('nope')).rejects.toMatchObject({ code: 'GROUP_NOT_FOUND' });
+    await expect(everport.setGroup('  ', ['fe'])).rejects.toMatchObject({ code: 'INVALID_NAME' });
+  });
+});
+
 describe('status', () => {
   it('is empty before any tunnel exists', async () => {
     expect(await setup().everport.status()).toEqual([]);

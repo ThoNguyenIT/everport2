@@ -76,6 +76,28 @@ describe('help and version', () => {
   });
 });
 
+describe('groups', () => {
+  it('up and down with a group name act on that group only', async () => {
+    const grouped = vi.fn(async () => [status({ group: 'shop' })]);
+    const s = setup({ up: grouped, stopGroup: grouped });
+    expect(await s.go('up', 'shop')).toBe(0);
+    expect(grouped).toHaveBeenLastCalledWith({ group: 'shop' });
+    expect(await s.go('down', 'shop')).toBe(0);
+    expect(grouped).toHaveBeenLastCalledWith('shop');
+    expect(s.manager.down).not.toHaveBeenCalled();
+    expect(s.text()).toContain('GROUP');
+  });
+
+  it('group set and unset change the membership', async () => {
+    const setGroup = vi.fn(async () => [status()]);
+    const s = setup({ setGroup });
+    await s.go('group', 'set', 'shop', 'a', 'b');
+    expect(setGroup).toHaveBeenLastCalledWith('shop', ['a', 'b']);
+    await s.go('group', 'unset', 'a');
+    expect(setGroup).toHaveBeenLastCalledWith(null, ['a']);
+  });
+});
+
 describe('login', () => {
   it('logs in through the browser when not logged in, and says so', async () => {
     const s = setup();

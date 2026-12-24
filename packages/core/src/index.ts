@@ -72,4 +72,5 @@ export {
   type StopOutcome,
   type TunnelState,
   type TunnelStatus,
+  type UpOptions,
 } from './everport.js';
