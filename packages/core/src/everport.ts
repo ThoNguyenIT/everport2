@@ -43,6 +43,7 @@ export interface TunnelStatus {
   url: string;
   target: string;
   enabled: boolean;
+  group?: string;
   /** active: served and connected; stopped: switched off; down: the agent does not serve it; missing: the preview is gone; failed: see `error`. */
   state: TunnelState;
   /** Only with `status({ health: true })`: what answers at the public address. */
@@ -64,6 +65,15 @@ export interface DoctorCheck {
 export interface AddInput {
   target: string;
   label?: string;
+}
+
+export interface UpOptions {
+  /** Turn every tunnel on first, stopped ones included. */
+  all?: boolean;
+  /** Turn on and start only this group. The other tunnels are left as they are. */
+  group?: string;
+  /** Turn on and start only these tunnels (ids or labels). */
+  tunnels?: string[];
 }
 
 export interface EverportDeps {
@@ -235,17 +245,19 @@ export class Everport {
   /**
    * Starts everything the configuration asks for: checks each tunnel's preview, brings back one that is gone (same
    * address), starts the agent and gives it the tunnels. A tunnel that cannot be served comes back `failed` with the
-   * reason; the others still run. `all` turns every tunnel on first, stopped ones included.
+   * reason; the others still run. With `group` or `tunnels`, only those are turned on and started.
    */
-  up(options: { all?: boolean } = {}): Promise<TunnelStatus[]> {
+  up(options: UpOptions = {}): Promise<TunnelStatus[]> {
     return this.locked(async () => {
-      if (options.all) {
+      const only = await this.selectIds(options);
+      const inScope = (t: Tunnel) => !only || only.has(t.id);
+      if (options.all || only) {
         await this.store.mutate((c) => {
-          for (const t of c.tunnels) t.enabled = true;
+          for (const t of c.tunnels) if (inScope(t)) t.enabled = true;
         });
       }
       const config = await this.store.load();
-      const enabled = config.tunnels.filter((t) => t.enabled);
+      const enabled = config.tunnels.filter((t) => t.enabled && inScope(t));
       if (!config.relay || enabled.length === 0) return this.toStatuses(config, await this.d.agent.status());
 
       const secret = (await this.d.fs.readText(this.d.layout.relaySecretFile))?.trim();
@@ -278,7 +290,10 @@ export class Everport {
           errors.delete(tunnel.id);
       }
       const wanted = enabled.filter((t) => !errors.has(t.id));
+      // A scoped start never touches what the agent serves outside its scope.
+      const outside = new Set(config.tunnels.filter((t) => !inScope(t)).map((t) => t.name));
       for (const stale of before?.tunnels ?? []) {
+        if (outside.has(stale.name)) continue;
         if (!wanted.some((t) => t.name === stale.name)) await this.d.agent.removeTunnel(stale.name);
       }
       for (const tunnel of wanted) {
@@ -296,6 +311,71 @@ export class Everport {
   /** Stops the agent. The previews stay on Cloudflare, so the addresses stay. */
   down(): Promise<StopOutcome> {
     return this.locked(() => this.d.agent.stop());
+  }
+
+  /** Switches off every tunnel of a group. The agent and the other tunnels keep running; addresses stay. */
+  stopGroup(name: string): Promise<TunnelStatus[]> {
+    return this.locked(async () => {
+      const config = await this.store.load();
+      const members = this.groupMembers(config, name);
+      const ids = new Set(members.map((t) => t.id));
+      await this.store.mutate((c) => {
+        for (const t of c.tunnels) if (ids.has(t.id)) t.enabled = false;
+      });
+      if ((await this.d.agent.status()) !== null) {
+        for (const t of members) await this.d.agent.removeTunnel(t.name);
+      }
+      return this.toStatuses(await this.store.load(), await this.d.agent.status());
+    });
+  }
+
+  /**
+   * Puts tunnels in a group, moving them out of any other one; `null` takes them out. A name that differs only in
+   * case is the same group and keeps its spelling.
+   */
+  setGroup(name: string | null, idsOrLabels: string[]): Promise<TunnelStatus[]> {
+    return this.locked(async () => {
+      const config = await this.store.load();
+      const ids = new Set(idsOrLabels.map((ref) => findTunnel(config, ref).id));
+      const group = name === null ? null : (this.findGroup(config, name) ?? this.parseGroup(name));
+      await this.store.mutate((c) => {
+        for (const t of c.tunnels) {
+          if (!ids.has(t.id)) continue;
+          if (group === null) delete t.group;
+          else t.group = group;
+        }
+      });
+      return this.toStatuses(await this.store.load(), await this.d.agent.status());
+    });
+  }
+
+  /** Renames a group. Taking the name of another group is refused, so two groups never merge by accident. */
+  renameGroup(name: string, newName: string): Promise<TunnelStatus[]> {
+    return this.locked(async () => {
+      const config = await this.store.load();
+      const ids = new Set(this.groupMembers(config, name).map((t) => t.id));
+      const next = this.parseGroup(newName);
+      const taken = this.findGroup(config, next);
+      if (taken !== undefined && taken.toLowerCase() !== name.trim().toLowerCase()) {
+        throw new EverportError('GROUP_EXISTS', `A group named "${taken}" already exists`, 'Pick another name.');
+      }
+      await this.store.mutate((c) => {
+        for (const t of c.tunnels) if (ids.has(t.id)) t.group = next;
+      });
+      return this.toStatuses(await this.store.load(), await this.d.agent.status());
+    });
+  }
+
+  /** Deletes a group. Its tunnels stay, with their addresses and their on/off state. */
+  removeGroup(name: string): Promise<TunnelStatus[]> {
+    return this.locked(async () => {
+      const config = await this.store.load();
+      const ids = new Set(this.groupMembers(config, name).map((t) => t.id));
+      await this.store.mutate((c) => {
+        for (const t of c.tunnels) if (ids.has(t.id)) delete t.group;
+      });
+      return this.toStatuses(await this.store.load(), await this.d.agent.status());
+    });
   }
 
   /**
@@ -476,6 +556,34 @@ export class Everport {
     });
 
     return checks;
+  }
+
+  /** The ids a scoped `up` is limited to, or undefined for every tunnel. */
+  private async selectIds({ group, tunnels }: UpOptions): Promise<Set<string> | undefined> {
+    if (group === undefined && tunnels === undefined) return undefined;
+    const config = await this.store.load();
+    const members = group === undefined ? [] : this.groupMembers(config, group);
+    return new Set([...members, ...(tunnels ?? []).map((ref) => findTunnel(config, ref))].map((t) => t.id));
+  }
+
+  private findGroup(config: Config, name: string): string | undefined {
+    const wanted = name.trim().toLowerCase();
+    return config.tunnels.find((t) => t.group?.toLowerCase() === wanted)?.group;
+  }
+
+  private groupMembers(config: Config, name: string): Tunnel[] {
+    const wanted = name.trim().toLowerCase();
+    const members = config.tunnels.filter((t) => t.group?.toLowerCase() === wanted);
+    if (members.length === 0) {
+      throw new EverportError('GROUP_NOT_FOUND', `No group named "${name}"`, 'Run "everport ls" to see your groups.');
+    }
+    return members;
+  }
+
+  private parseGroup(name: string): string {
+    const group = name.trim();
+    if (group === '') throw new EverportError('INVALID_NAME', 'The group name is empty', 'Pass a group name.');
+    return group;
   }
 
   private async setEnabled(idOrLabel: string, enabled: boolean): Promise<TunnelStatus> {

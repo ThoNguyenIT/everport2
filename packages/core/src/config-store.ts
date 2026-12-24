@@ -30,6 +30,8 @@ export const tunnelSchema = z.object({
   /** Normalized target URL, e.g. http://127.0.0.1:3000 */
   target: z.string().min(1),
   enabled: z.boolean(),
+  /** Tunnels with the same group are started and stopped together. A group exists while a tunnel names it. */
+  group: z.string().min(1).optional(),
 });
 
 export const configSchema = z.object({

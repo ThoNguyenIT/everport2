@@ -13,7 +13,21 @@ const DOWN_MESSAGES: Record<StopOutcome, string> = {
 /** The slice of Everport the CLI uses; lets tests pass a fake. */
 export type Manager = Pick<
   Everport,
-  'up' | 'down' | 'add' | 'remove' | 'start' | 'stop' | 'status' | 'doctor' | 'login' | 'isLoggedIn' | 'on'
+  | 'up'
+  | 'down'
+  | 'add'
+  | 'remove'
+  | 'start'
+  | 'stop'
+  | 'stopGroup'
+  | 'setGroup'
+  | 'renameGroup'
+  | 'removeGroup'
+  | 'status'
+  | 'doctor'
+  | 'login'
+  | 'isLoggedIn'
+  | 'on'
 >;
 
 export interface CliContext {
@@ -108,25 +122,69 @@ export async function run(argv: string[], ctx: CliContext): Promise<number> {
     );
 
   program
-    .command('up')
-    .description('Start the agent and bring every enabled tunnel up (brings back a lost preview at the same address)')
+    .command('up [group]')
+    .description('Start the agent and bring every enabled tunnel up, or turn on and start one group')
     .option('--all', 'also turn on the tunnels you stopped')
     .option('--json', 'print the result as JSON')
     .action(
-      task(async (opts: { all?: boolean; json?: boolean }) => {
-        const tunnels = await (await manager()).up({ all: opts.all === true });
+      task(async (group: string | undefined, opts: { all?: boolean; json?: boolean }) => {
+        const m = await manager();
+        const tunnels = await m.up(group === undefined ? { all: opts.all === true } : { group });
         if (opts.json) ctx.out(JSON.stringify(tunnels, null, 2));
         else printTunnels(tunnels);
-        return tunnels.some((t) => t.state === 'failed') ? EXIT_ERROR : 0;
+        // Another group's failure is not this command's.
+        const mine = group === undefined ? tunnels : inGroup(tunnels, group);
+        return mine.some((t) => t.state === 'failed') ? EXIT_ERROR : 0;
       }),
     );
 
   program
-    .command('down')
-    .description('Stop the agent (your tunnels keep their addresses)')
+    .command('down [group]')
+    .description('Stop the agent, or switch off one group (your tunnels keep their addresses)')
     .action(
-      task(async () => {
-        ctx.out(DOWN_MESSAGES[await (await manager()).down()]);
+      task(async (group: string | undefined) => {
+        const m = await manager();
+        if (group === undefined) ctx.out(DOWN_MESSAGES[await m.down()]);
+        else printTunnels(await m.stopGroup(group));
+      }),
+    );
+
+  const groups = program.command('group').description('Group tunnels to start and stop them together');
+
+  groups
+    .command('set <group> <tunnels...>')
+    .description('Put tunnels in a group (creates it); <tunnels> are ids or labels')
+    .action(
+      task(async (group: string, tunnels: string[]) => {
+        printTunnels(await (await manager()).setGroup(group, tunnels));
+      }),
+    );
+
+  groups
+    .command('unset <tunnels...>')
+    .description('Take tunnels out of their group')
+    .action(
+      task(async (tunnels: string[]) => {
+        printTunnels(await (await manager()).setGroup(null, tunnels));
+      }),
+    );
+
+  groups
+    .command('rename <group> <new-name>')
+    .description('Rename a group')
+    .action(
+      task(async (group: string, newName: string) => {
+        printTunnels(await (await manager()).renameGroup(group, newName));
+      }),
+    );
+
+  groups
+    .command('rm <group>')
+    .alias('remove')
+    .description('Delete a group (its tunnels stay)')
+    .action(
+      task(async (group: string) => {
+        printTunnels(await (await manager()).removeGroup(group));
       }),
     );
 
@@ -223,6 +281,9 @@ export async function run(argv: string[], ctx: CliContext): Promise<number> {
   if (argv.length === 0) return 0;
   return code;
 }
+
+const inGroup = (tunnels: TunnelStatus[], group: string): TunnelStatus[] =>
+  tunnels.filter((t) => t.group?.toLowerCase() === group.trim().toLowerCase());
 
 async function copyUrl(ctx: CliContext, url: string): Promise<void> {
   try {

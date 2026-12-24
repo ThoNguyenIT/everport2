@@ -131,6 +131,8 @@ everport rm widgets            # delete the tunnel and its preview from Cloudfla
 | `up` / `down`             | Starts or stops the background agent and every enabled tunnel.     |
 | `ls`                      | Lists tunnels; `--health` asks each address who answers.           |
 | `start` / `stop <tunnel>` | Turns one tunnel on or off.                                        |
+| `up` / `down <group>`     | Starts or switches off one group of tunnels.                       |
+| `group set <group> ...`   | Puts tunnels in a group (also `unset`, `rename`, `rm`).            |
 | `rm <tunnel> [--local]`   | Removes the tunnel and its preview. The address stops working.     |
 | `copy <tunnel>`           | Copies the URL to the clipboard.                                   |
 | `doctor`                  | Checks your setup and says how to fix each problem.                |
