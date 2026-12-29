@@ -13,13 +13,15 @@ Served from your own Cloudflare account. Managed from the CLI or VS Code.
 [![VS Code Marketplace](https://vsmarketplacebadges.dev/version-short/everport-dev.everport-vscode.svg)](https://marketplace.visualstudio.com/items?itemName=everport-dev.everport-vscode)
 [![Open VSX](https://img.shields.io/open-vsx/v/everport-dev/everport-vscode.svg)](https://open-vsx.org/extension/everport-dev/everport-vscode)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Use](#use) · [Good to know](#good-to-know) · [Reference](https://github.com/ptduy14/everport/blob/main/docs/reference.md)
+[Website](https://everport.pages.dev) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Use](#use) · [Good to know](#good-to-know) · [Reference](https://github.com/ptduy14/everport/blob/main/docs/reference.md)
 
 </div>
 
 ---
 
 ![Demo in VS Code: Add a Tunnel, pick the Live Server port 5500, name it "demo", and open the public URL, which serves the local page.](https://raw.githubusercontent.com/ptduy14/everport/main/docs/everport-demo.gif)
+
+Try it without installing: the [website](https://everport.pages.dev) has a VS Code window you can click through.
 
 Webhook senders, OAuth providers and AI connectors store the URL you give them. When your tunnel gets a new address on every run, you re-register it everywhere, by hand, every time.
 

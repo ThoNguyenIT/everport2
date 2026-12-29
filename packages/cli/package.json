@@ -8,7 +8,7 @@
     "url": "git+https://github.com/ptduy14/everport.git",
     "directory": "packages/cli"
   },
-  "homepage": "https://github.com/ptduy14/everport#readme",
+  "homepage": "https://everport.pages.dev",
   "bugs": {
     "url": "https://github.com/ptduy14/everport/issues"
   },
