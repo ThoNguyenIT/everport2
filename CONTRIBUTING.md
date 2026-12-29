@@ -32,6 +32,8 @@ This is an npm workspaces monorepo:
 | `packages/cli`    | The `everport` command, and the npm package that is published                                                                                   |
 | `packages/vscode` | The VS Code extension                                                                                                                           |
 
+The website (https://everport.pages.dev) is `site/`: plain HTML, CSS and JavaScript with no build step, deployed by Cloudflare Pages when `main` changes. To see it locally, run `npx serve site`.
+
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the pieces fit together. The core never calls `child_process`, `fetch` or the file system directly: it goes through small interfaces ("ports") that tests replace with fakes. Please keep it that way.
 
 ## Everyday commands
